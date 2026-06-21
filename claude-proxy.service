@@ -1,0 +1,24 @@
+[Unit]
+Description=Claude Code Proxy for llama.cpp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=claude-proxy
+WorkingDirectory=/opt/claude-proxy
+ExecStart=/opt/claude-proxy/claude-proxy
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Security settings
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log/claude-proxy
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

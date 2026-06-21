@@ -1,0 +1,35 @@
+# nfpm config used by the GitHub Actions pipeline to build .deb and .rpm
+# packages. ARCH and PKG_VERSION are supplied by the pipeline, which also
+# stages the binary for the target architecture at packaging/claude-code-proxy
+# (nfpm does not expand environment variables inside contents paths).
+name: claude-code-proxy
+arch: ${ARCH}
+platform: linux
+version: ${PKG_VERSION}
+section: utils
+priority: optional
+maintainer: claude-code-proxy maintainers
+description: |
+  Translate Claude Code calls into llama.cpp calls and return Claude Code 
+  syntax from llama.cpp
+homepage: https://github.com/chriswirz/claude-code-proxy
+license: MIT
+contents:
+  - src: packaging/claude-code-proxy
+    dst: /usr/bin/claude-code-proxy
+    file_info:
+      mode: 0755
+  - src: README.md
+    dst: /usr/share/doc/claude-code-proxy/README.md
+    file_info:
+      mode: 0644
+  # Debian policy expects the license at /usr/share/doc/<pkg>/copyright, and
+  # rpm has no equivalent convention, so it is shipped under both names.
+  - src: LICENSE
+    dst: /usr/share/doc/claude-code-proxy/copyright
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/claude-code-proxy/LICENSE
+    file_info:
+      mode: 0644

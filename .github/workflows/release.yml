@@ -1,0 +1,173 @@
+name: build-and-publish
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BINARY: claude-code-proxy
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: windows, goarch: amd64, ext: .exe }
+          - { goos: windows, goarch: arm64, ext: .exe }
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git describe needs the tags, which a shallow clone omits.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          version="$(git describe --tags --always --dirty)"
+          name="${BINARY}-${GOOS}-${GOARCH}${{ matrix.ext }}"
+          mkdir -p dist
+          # Single main package at the repo root. The Windows icon and version
+          # metadata come from the committed ccr_windows_*.syso resources,
+          # which the Go linker picks up automatically for GOOS=windows.
+          go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "dist/${name}" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.BINARY }}-linux-amd64
+          path: dist
+      - name: Start the proxy and probe /health
+        run: |
+          chmod +x "dist/${BINARY}-linux-amd64"
+          "./dist/${BINARY}-linux-amd64" &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:11434/health; then
+              echo
+              echo "health OK"
+              exit 0
+            fi
+            # Fail fast if the process died instead of waiting out the loop.
+            kill -0 $pid 2>/dev/null || { echo "proxy exited early"; exit 1; }
+            sleep 1
+          done
+          echo "proxy never became healthy"
+          exit 1
+
+  package:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.BINARY }}-linux-${{ matrix.arch }}
+          path: dist
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+      - name: Build .deb and .rpm
+        env:
+          ARCH: ${{ matrix.arch }}
+          # deb and rpm both need a numeric version; the git description of an
+          # untagged commit is not one.
+          PKG_VERSION: 0.0.${{ github.run_number }}
+        run: |
+          cp "dist/${BINARY}-linux-${ARCH}" packaging/claude-code-proxy
+          chmod +x packaging/claude-code-proxy
+          mkdir -p out
+          nfpm package -f packaging/nfpm.yaml -p deb -t out/
+          nfpm package -f packaging/nfpm.yaml -p rpm -t out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY }}-packages-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build, smoke, package]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: staging
+      - name: Collect binaries
+        run: |
+          mkdir -p dist
+          find staging -type f -exec mv -t dist/ {} +
+          cd dist && sha256sum * > SHA256SUMS
+          ls -l
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
+            tag="${{ github.ref_name }}"
+            notes="--generate-notes"
+          else
+            tag="build-${{ github.run_number }}"
+            notes="--notes=Automated build of \`${{ github.sha }}\` from \`${{ github.ref_name }}\`."
+          fi
+          # Re-running a workflow can hit an existing tag; replace its assets.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* \
+              --title "${BINARY} $tag" \
+              "$notes" \
+              --latest
+          fi

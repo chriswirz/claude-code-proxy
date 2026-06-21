@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  claude-proxy:
+    build: .
+    container_name: claude-proxy
+    ports:
+      - "8080:8080"
+    environment:
+      - LOG_LEVEL=info
+    volumes:
+      - ./config.json:/app/config.json:ro
+    depends_on:
+      - llama
+    networks:
+      - claude-net
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  llama:
+    image: ollama/ollama:latest
+    container_name: llama-cpp
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - claude-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+networks:
+  claude-net:
+    driver: bridge
+
+volumes:
+  ollama_data:

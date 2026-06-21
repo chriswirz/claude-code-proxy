@@ -1,0 +1,22 @@
+{
+  "proxy": {
+    "listen_addr": "127.0.0.1",
+    "listen_port": 8080,
+    "upstream_url": "http://localhost:11434",
+    "request_timeout_seconds": 600,
+    "idle_timeout_seconds": 120
+  },
+  "logging": {
+    "level": "debug",
+    "format": "text"
+  },
+  "transform": {
+    "enabled": true,
+    "claude_api_key_required": false,
+    "pass_through_auth_headers": false
+  },
+  "routes": {
+    "/v1/messages": "/v1/chat/completions",
+    "/v1/models": "/v1/models"
+  }
+}
